@@ -70,6 +70,67 @@ those packages in that error. Once your package is on PyPI, please open a pull r
 it to the codec-package tables in `src/zarr/registry.py`, so that users get a message telling them
 exactly what to install.
 
+### Example: an array-to-array codec
+
+The codec below adds a constant offset to the data when writing, and subtracts it again
+when reading. Its identifier, `example.offset`, is stored in the array metadata together
+with its configuration, so `from_dict` and `to_dict` must round-trip that configuration:
+
+```python exec="true" session="extending" source="above"
+from dataclasses import dataclass
+
+import numpy as np
+
+import zarr
+from zarr.abc.codec import ArrayArrayCodec
+from zarr.registry import register_codec
+
+
+@dataclass(frozen=True)
+class OffsetCodec(ArrayArrayCodec):
+    is_fixed_size = True
+    offset: float = 0
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**data.get("configuration", {}))
+
+    def to_dict(self):
+        return {"name": "example.offset", "configuration": {"offset": self.offset}}
+
+    async def _encode_single(self, chunk_array, chunk_spec):
+        data = chunk_array.as_ndarray_like() + self.offset
+        return chunk_spec.prototype.nd_buffer.from_ndarray_like(data)
+
+    async def _decode_single(self, chunk_array, chunk_spec):
+        data = chunk_array.as_ndarray_like() - self.offset
+        return chunk_spec.prototype.nd_buffer.from_ndarray_like(data)
+
+    def compute_encoded_size(self, input_byte_length, chunk_spec):
+        return input_byte_length
+```
+
+A package would register the codec through the entry point shown above. In a script or
+a test, [`zarr.registry.register_codec`][] registers it directly. Zarr needs the
+registration to read the array back, because it looks up the codec by its identifier:
+
+```python exec="true" session="extending" source="above" result="ansi"
+register_codec("example.offset", OffsetCodec)
+
+store = zarr.storage.MemoryStore()
+array = zarr.create_array(
+    store, shape=(4,), dtype="float64", filters=[OffsetCodec(offset=10)]
+)
+array[:] = np.arange(4)
+
+reopened = zarr.open_array(store)
+print(reopened.metadata.codecs[0])
+print(reopened[:])
+```
+
+Array-to-array codecs are passed as `filters`. Array-to-bytes codecs are passed as
+`serializer`, and bytes-to-bytes codecs as `compressors`.
+
 !!! note
     Note that the extension mechanism for the Zarr format 3 is still under development.
     Requirements for custom codecs including the choice of codec identifiers might
